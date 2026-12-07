@@ -1,0 +1,49 @@
+---
+# Scratch diagnostic for Tongsuo PR 879, not for upstream. On AMD EPYC 9xxx
+# runners, run igetest built with the old sm4ni_test config (-march=native),
+# then the whole sm4ni_test job as changed (-mssse3 -maes).
+name: diag-879-sm4ni
+
+on: [push]
+
+jobs:
+  sm4ni:
+    strategy:
+      fail-fast: false
+      matrix:
+        n: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12]
+    runs-on: ubuntu-latest
+    steps:
+      - name: cpu
+        id: cpu
+        run: |
+          m=$(grep -m1 'model name' /proc/cpuinfo); echo "$m"
+          gcc --version | head -1
+          dpkg-query -W gcc-15 libasan8
+          gcc -Q -march=native --help=target | grep -E '^ +-march=' || true
+          case "$m" in *"EPYC 9"*) echo "zen=1" >> "$GITHUB_OUTPUT";; esac
+      - uses: actions/checkout@v2
+        if: steps.cpu.outputs.zen == '1'
+      - name: old config (-march=native), igetest
+        if: steps.cpu.outputs.zen == '1'
+        run: |
+          ./config --strict-warnings enable-asan enable-ubsan -march=native > /dev/null
+          make -s -j4 build_libs > /dev/null && make -s test/igetest
+          set +e
+          fails=0
+          for i in 1 2 3 4 5; do
+            ./util/shlib_wrap.sh ./test/igetest > out.txt 2>&1 || fails=$((fails + 1))
+          done
+          echo "old config: igetest failed $fails/5"
+          grep -m2 -E 'ERROR: Addr|#1 ' out.txt
+          objdump -d --no-show-raw-insn test/igetest | awk '/<test_ige_enc_dec>:/,/^$/' \
+            | grep -E -B1 '__asan_stack_malloc|vmovdqa64 +%zmm[0-9]+,' | head -8
+          git clean -qfdx
+      - name: new config (sm4ni_test as changed)
+        if: steps.cpu.outputs.zen == '1'
+        run: |
+          ./config --strict-warnings enable-asan enable-ubsan -mssse3 -maes && perl configdata.pm --dump
+          make -s -j4
+          make test
+          make clean
+          test $(git status --porcelain | wc -l) -eq "0"
