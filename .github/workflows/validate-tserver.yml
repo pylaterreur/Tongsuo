@@ -1,0 +1,63 @@
+name: validate-tserver
+
+# Temporary: on macOS runners, build as the out-of-source-and-install job of
+# ci.yml does, then run quic_tserver_test as on master (base) and as changed
+# (fix), alternately, RUNS times each, and count the failures.
+
+on:
+  push:
+    branches: [tmp/tserver-macos-validate]
+
+permissions:
+  contents: read
+
+jobs:
+  tserver:
+    runs-on: macos-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        n: [1, 2, 3, 4]
+    env:
+      RUNS: 150
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 4
+      - name: host
+        run: |
+          echo "HOST: $(sysctl -n machdep.cpu.brand_string) | $(sysctl -n hw.ncpu) CPUs | $(sw_vers -productVersion)"
+          echo "HOST: $(sysctl -n machdep.cpu.brand_string) | $(sysctl -n hw.ncpu) CPUs | $(sw_vers -productVersion)" >> "$GITHUB_STEP_SUMMARY"
+      - name: config
+        run: |
+          mkdir build
+          cd build
+          ../config --banner=Configured enable-fips enable-acvp-tests --strict-warnings
+      - name: make
+        working-directory: ./build
+        run: make -s -j4
+      - name: build both tests
+        working-directory: ./build
+        run: |
+          cp test/quic_tserver_test "$RUNNER_TEMP/fix"
+          git -C .. show HEAD~3:test/quic_tserver_test.c > ../test/quic_tserver_test.c
+          make -s test/quic_tserver_test
+          cp test/quic_tserver_test "$RUNNER_TEMP/base"
+          git -C .. checkout -- test/quic_tserver_test.c
+          git -C .. log --oneline -4
+      - name: run
+        working-directory: ./build
+        run: |
+          base=0; fix=0
+          for i in $(seq 1 $RUNS); do
+            for v in base fix; do
+              if ! ./util/wrap.pl "$RUNNER_TEMP/$v" ../test/certs/servercert.pem ../test/certs/serverkey.pem > "$RUNNER_TEMP/$v.log" 2>&1; then
+                eval "$v=\$(( $v + 1 ))"
+                echo "::group::$v failed in run $i"
+                grep -E "not ok|ERROR|error:" "$RUNNER_TEMP/$v.log" | head -20
+                echo "::endgroup::"
+              fi
+            done
+          done
+          echo "RESULT: base $base failures, fix $fix failures, in $RUNS runs each"
+          echo "RESULT: base $base failures, fix $fix failures, in $RUNS runs each" >> "$GITHUB_STEP_SUMMARY"
